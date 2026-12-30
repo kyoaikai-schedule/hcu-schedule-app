@@ -1676,7 +1676,7 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
       const pr = nurseShiftPrefs[n.id] || {} as any;
       return {
         id: n.id,
-        name: `職員${i + 1}`, // 氏名は送らない（結果は id で突き合わせる）
+        name: `〔${i + 1}〕`, // 氏名は送らない（返ってきた文章の中の番号は、下で氏名に戻す）
         position: n.position,
         noNightShift: pr.noNightShift || false,
         noDayShift: pr.noDayShift || false,
@@ -1847,7 +1847,8 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
           throw new Error(typeof detail === 'string' && detail ? detail : `サーバーエラー（${response.status}）`);
         }
 
-        const result = await response.json();
+        // 注意書きなどに入っている仮の番号を、この端末の中で氏名に戻す
+        const result = JSON.parse((await response.text()).replace(/〔(\d+)〕/g, (m, k) => JSON.stringify(generationNurses[Number(k) - 1]?.name ?? m).slice(1, -1)));
 
         if (!result.patterns || result.patterns.length === 0) {
           throw new Error('APIからパターンが返されませんでした');

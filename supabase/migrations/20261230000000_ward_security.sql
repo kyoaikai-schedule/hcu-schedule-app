@@ -188,7 +188,7 @@ begin
     tbl := w || '_requests';
     execute format('revoke insert, update on public.%I from authenticated', tbl);
     execute format('grant insert (nurse_id, year, month, day, shift_type), update (nurse_id, year, month, day, shift_type) on public.%I to authenticated', tbl);
-    execute format('alter table public.%I add constraint %I check (year between 2020 and 2100 and month between 0 and 11 and day between 1 and 31 and char_length(shift_type) between 1 and 20) not valid', tbl, tbl || '_valid');
+    execute format('alter table public.%I add constraint %I check (year between 2020 and 2100 and month between 0 and 11 and day between 1 and 31 and shift_type is not null and char_length(shift_type) between 1 and 20) not valid', tbl, tbl || '_valid');
     tbl := w || '_audit_log';
     execute format('revoke insert, update on public.%I from authenticated', tbl);
     execute format('grant insert (action, user_type, user_name, nurse_id, nurse_name, year, month, day, old_value, new_value, details) on public.%I to authenticated', tbl);
@@ -210,9 +210,14 @@ alter default privileges for role postgres in schema public revoke all on sequen
 alter default privileges for role postgres in schema public revoke all on functions from public, anon, authenticated;
 alter default privileges for role postgres revoke execute on functions from public;
 
--- 不要になった平文パスワードを消す
+-- 不要になった平文パスワードを、外部から読めない場所へ移す(画面・APIからは誰も読めない)。
+-- 新しいログインが安定したら  drop table private.retired_settings;  で消す。
+create table private.retired_settings (ward text not null, key text not null, value text, retired_at timestamptz not null default now());
+alter table private.retired_settings enable row level security;
+revoke all on private.retired_settings from public, anon, authenticated;
 do $$ declare w text; begin
   foreach w in array array['hcu','emergency','w4','w3','e3','e4','f5','outpatient'] loop
+    execute format('insert into private.retired_settings(ward, key, value) select %L, key, value::text from public.%I where key = ''adminPassword''', w, w||'_settings');
     execute format('delete from public.%I where key = ''adminPassword''', w||'_settings');
   end loop; end $$;
 
@@ -269,7 +274,10 @@ begin
     insert into private.login_attempts(ward, role, ip) values (p_ward, p_role, v_ip);
     return jsonb_build_object('status', 'invalid');
   end if;
-  delete from private.login_attempts where ward = p_ward and role = p_role and ip = v_ip;
+  -- 職員は、成功しても回数を戻さない。戻すと、自分の番号を挟みながら同僚の番号を試し続けられる。
+  if p_role = 'admin' then
+    delete from private.login_attempts where ward = p_ward and role = p_role and ip = v_ip;
+  end if;
   return jsonb_build_object('status', 'ok', 'account_id', a.id, 'user_id', a.user_id, 'nurse_id', a.nurse_id, 'must_change', a.must_change);
 end $$;
 

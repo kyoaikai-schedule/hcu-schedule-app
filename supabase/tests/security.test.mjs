@@ -153,7 +153,7 @@ test('職員: 自分の希望だけ書ける。秘密の設定は見えない', 
     assert.ok((await c.from(`${w}_audit_log`).insert({ ...log, created_at: '2020-01-01' })).error);
     assert.ok((await c.from(`${w}_audit_log`).insert({ ...log, action: 'schedule_generate' })).error);
     const req = { nurse_id: 2, year: 2026, month: 11, day: 20, shift_type: '休' };
-    for (const bad of [{ day: 99 }, { day: 0 }, { month: 12 }, { month: -1 }, { year: 9999 }, { shift_type: 'x'.repeat(21) }, { shift_type: '' }, { id: 2000000000 }, { created_at: '2020-01-01' }])
+    for (const bad of [{ day: 99 }, { day: 0 }, { month: 12 }, { month: -1 }, { year: 9999 }, { shift_type: 'x'.repeat(21) }, { shift_type: '' }, { shift_type: null }, { id: 2000000000 }, { created_at: '2020-01-01' }])
       assert.ok((await c.from(`${w}_requests`).insert({ ...req, ...bad })).error, JSON.stringify(bad));
     assert.equal((await c.from(`${w}_audit_log`).select('*')).data.length, 0);
     assert.equal((await c.from('schedule_drafts').select('*')).data.length, 0);
@@ -239,6 +239,13 @@ test('総当たり対策', async () => {
   const rs = await Promise.all(Array.from({ length: 8 }, () => call({ action: 'login_staff', ward: 'f5', code: '00000000' })));
   assert.equal(rs.filter((r) => r.status === 401).length, 1);
   assert.equal(rs.filter((r) => r.status === 429).length, 7);
+  sql('truncate private.login_attempts');
+  // 自分の番号で成功しても回数は戻らず、同僚の番号を試し続けられない
+  const own = (await as(adminTok.w3).rpc('issue_staff_codes', { p_ward: 'w3', p_nurse_ids: [2] })).data.codes[0].code;
+  for (let i = 0; i < 19; i++) assert.equal((await call({ action: 'login_staff', ward: 'w3', code: '1000000' + (i % 10) }, same)).status, 401);
+  assert.equal((await call({ action: 'login_staff', ward: 'w3', code: own }, same)).status, 200);
+  assert.equal((await call({ action: 'login_staff', ward: 'w3', code: '10000099' }, same)).status, 401);
+  assert.equal((await call({ action: 'login_staff', ward: 'w3', code: '10000098' }, same)).status, 429);
   sql('truncate private.login_attempts');
 });
 
