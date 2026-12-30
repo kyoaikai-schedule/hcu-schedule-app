@@ -612,7 +612,10 @@ export default function TeamScheduleTab({
       clearTimeout(timeout);
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
+      const text = await response.text();
+      // 注意書きなどに入っている仮の番号を、この端末の中で氏名に戻す
+      const nameOf = (k: string) => activeNurses.find(n => String(n.id) === String((reqBody as any)?.nurses?.[Number(k) - 1]?.id))?.name;
+      const data = JSON.parse(text.replace(/〔(\d+)〕/g, (m, k) => JSON.stringify(nameOf(k) ?? m).slice(1, -1)));
       const patterns: TeamPattern[] = data.patterns || [];
       setTeamPatterns(patterns);
       setShowTeamDetail(patterns.map(() => false));

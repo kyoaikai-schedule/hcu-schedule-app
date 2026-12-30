@@ -1848,7 +1848,8 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
         }
 
         // 注意書きなどに入っている仮の番号を、この端末の中で氏名に戻す
-        const result = JSON.parse((await response.text()).replace(/〔(\d+)〕/g, (m, k) => JSON.stringify(generationNurses[Number(k) - 1]?.name ?? m).slice(1, -1)));
+        const sentNurses = activeNurses.filter(n => !nurseShiftPrefs[n.id]?.excludeFromGeneration); // buildSolverRequest と同じ並び
+        const result = JSON.parse((await response.text()).replace(/〔(\d+)〕/g, (m, k) => JSON.stringify(sentNurses[Number(k) - 1]?.name ?? m).slice(1, -1)));
 
         if (!result.patterns || result.patterns.length === 0) {
           throw new Error('APIからパターンが返されませんでした');
