@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Calendar, CalendarDays, Settings, Moon, Sun, Clock, RefreshCw, AlertCircle, CheckCircle, Plus, Trash2, LogOut, Lock, Download, Upload, Edit2, Save, X, Eye, Users, FileSpreadsheet, Activity, Maximize2, Minimize2, ChevronUp, ChevronDown, RotateCcw, History, BarChart3, UserX, List, Shield, GripVertical } from 'lucide-react';
 import * as XLSX from 'xlsx-js-style';
-import { createDBFunctions } from './lib/db';
+import { createDBFunctions, inOrder } from './lib/db';
 import { solverHeaders, type WardSession } from './lib/auth';
 import { notifyError, notifyInfo, notifySaveError, setUnsaved } from './lib/notify';
 import { PasswordChangeForm } from './components/AuthGate';
@@ -330,7 +330,7 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
   const dbPrefix = department === 'ER' ? 'emergency' : 'hcu';
   const {
     fetchNursesFromDB, upsertNurseToDB, deleteNurseFromDB,
-    fetchRequestsFromDB, upsertRequestToDB, deleteRequestFromDB, clearMonthRequestsInDB,
+    fetchRequestsFromDB, upsertRequestToDB, deleteRequestFromDB, clearNurseRequestsInDB, clearMonthRequestsInDB,
     fetchSchedulesFromDB, saveSchedulesToDB, clearMonthScheduleInDB, updateScheduleCellInDB,
     fetchSettingFromDB, saveSettingToDB,
     insertAuditLog, fetchAuditLogs, deleteAuditLogs, diagnoseDB,
@@ -901,11 +901,11 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
       [monthKey]: { ...(prev[monthKey] || {}), [nurseIdKey]: nurseRequests },
     }));
 
-    saveWithStatus(async () => {
+    saveWithStatus(() => inOrder(async () => {
       for (const [d, val] of Object.entries(dbChanges)) {
         await saveRequestToDB(nurseId, targetYear, targetMonth, Number(d), val);
       }
-    });
+    }));
 
     const targetNurse = nurses.find(n => n.id === nurseId);
     insertAuditLog({
@@ -3456,9 +3456,9 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
     });
     // DB保存（エラー時にユーザーに通知）
     if (staffNurseId) {
-      saveWithStatus(async () => {
+      saveWithStatus(() => inOrder(async () => {
         await saveRequestToDB(staffNurseId, targetYear, targetMonth, day, value);
-      }).catch(() => {
+      })).catch(() => {
         alert('⚠️ 保存に失敗しました。管理者にお知らせください。');
       });
     }
@@ -3658,11 +3658,11 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
     const oldVal = _currentRequest;
     setTimeout(() => {
       if (staffNurseId) {
-        saveWithStatus(async () => {
+        saveWithStatus(() => inOrder(async () => {
           for (const [d, val] of Object.entries(dbChanges)) {
             await saveRequestToDB(staffNurseId, targetYear, targetMonth, Number(d), val);
           }
-        });
+        }));
         const staffNurse = nurses.find(n => n.id === staffNurseId);
         insertAuditLog({
           action: 'request_change',
@@ -5065,10 +5065,13 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
                     setRequests(prev => {
                       const updated = { ...prev };
                       if (updated[monthKey]) {
+                        updated[monthKey] = { ...updated[monthKey] };
                         delete updated[monthKey][myIdKey];
                       }
                       return updated;
                     });
+                    saveWithStatus(() => inOrder(() => clearNurseRequestsInDB(staffNurseId, targetYear, targetMonth)));
+                    insertAuditLog({ action: 'request_change', user_type: adminAsStaff ? 'admin' : 'staff', user_name: nurse.name, nurse_id: staffNurseId, nurse_name: nurse.name, year: targetYear, month: targetMonth, details: 'すべてクリア' });
                   }
                 }}
                 className="text-sm text-red-500 hover:text-red-700 transition-colors"

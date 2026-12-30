@@ -21,6 +21,19 @@ const check = async (q: PromiseLike<{ error: any }>) => {
   if (error) throw error;
 };
 
+// 続けて操作したとき、保存が操作した順に行われるようにする(追い越しで古い内容が残るのを防ぐ)
+const makeQueue = () => {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T,>(fn: () => Promise<T>): Promise<T> => {
+    const p = tail.then(fn);
+    tail = p.catch(() => undefined);
+    return p;
+  };
+};
+const scheduleOrder = makeQueue();
+/** 休み希望の保存は、連続する日をまとめて1つの操作としてこれで囲む */
+export const inOrder = makeQueue();
+
 export const createDBFunctions = (prefix: string, role: 'admin' | 'staff') => {
   const t = (name: string) => `${prefix}_${name}`;
 
@@ -40,6 +53,8 @@ export const createDBFunctions = (prefix: string, role: 'admin' | 'staff') => {
     check(supabase.from(t('requests')).upsert({ nurse_id: nurseId, year, month, day, shift_type: shiftType }, { onConflict: 'nurse_id,year,month,day' }));
   const deleteRequestFromDB = (nurseId: number, year: number, month: number, day: number) =>
     check(supabase.from(t('requests')).delete().eq('nurse_id', nurseId).eq('year', year).eq('month', month).eq('day', day));
+  const clearNurseRequestsInDB = (nurseId: number, year: number, month: number) =>
+    check(supabase.from(t('requests')).delete().eq('nurse_id', nurseId).eq('year', year).eq('month', month));
   const clearMonthRequestsInDB = (year: number, month: number) =>
     check(supabase.from(t('requests')).delete().eq('year', year).eq('month', month));
 
@@ -53,14 +68,14 @@ export const createDBFunctions = (prefix: string, role: 'admin' | 'staff') => {
         if (shift) rows.push({ nurse_id: parseInt(nurseId), day: i + 1, shift });
       });
     });
-    await check(supabase.rpc('save_month_schedule', { p_ward: prefix, p_year: year, p_month: month, p_rows: rows }));
+    await scheduleOrder(() => check(supabase.rpc('save_month_schedule', { p_ward: prefix, p_year: year, p_month: month, p_rows: rows })));
   };
   const clearMonthScheduleInDB = (year: number, month: number) =>
-    check(supabase.from(t('schedules')).delete().eq('year', year).eq('month', month));
+    scheduleOrder(() => check(supabase.from(t('schedules')).delete().eq('year', year).eq('month', month)));
   const updateScheduleCellInDB = (nurseId: number, year: number, month: number, day: number, shift: string | null) =>
-    check(shift
+    scheduleOrder(() => check(shift
       ? supabase.from(t('schedules')).upsert({ nurse_id: nurseId, year, month, day, shift }, { onConflict: 'nurse_id,year,month,day' })
-      : supabase.from(t('schedules')).delete().eq('nurse_id', nurseId).eq('year', year).eq('month', month).eq('day', day));
+      : supabase.from(t('schedules')).delete().eq('nurse_id', nurseId).eq('year', year).eq('month', month).eq('day', day)));
 
   const fetchSettingFromDB = async (key: string): Promise<string | null> => {
     // 職員には、本人の分だけをサーバーが切り出して返す
@@ -108,7 +123,7 @@ export const createDBFunctions = (prefix: string, role: 'admin' | 'staff') => {
 
   return {
     fetchNursesFromDB, upsertNurseToDB, deleteNurseFromDB,
-    fetchRequestsFromDB, upsertRequestToDB, deleteRequestFromDB, clearMonthRequestsInDB,
+    fetchRequestsFromDB, upsertRequestToDB, deleteRequestFromDB, clearNurseRequestsInDB, clearMonthRequestsInDB,
     fetchSchedulesFromDB, saveSchedulesToDB, clearMonthScheduleInDB, updateScheduleCellInDB,
     fetchSettingFromDB, saveSettingToDB,
     insertAuditLog, fetchAuditLogs, deleteAuditLogs, diagnoseDB,
