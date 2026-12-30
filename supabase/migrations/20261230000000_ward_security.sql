@@ -81,6 +81,10 @@ as $$
         and s.id = nullif((select auth.jwt()) ->> 'session_id', '')::uuid
         and (s.not_after is null or s.not_after > now())
     )
+    -- ログイン窓口(ward-auth)を通ったログインだけを認める。
+    -- 本人が Supabase に直接パスワードを設定して入り直しても、何も見えない。
+    and jsonb_typeof((select auth.jwt()) -> 'amr') = 'array'
+    and (select bool_and(m ->> 'method' in ('otp', 'magiclink')) from jsonb_array_elements((select auth.jwt()) -> 'amr') m)
 $$;
 
 create function private.nurse_active(p_ward text, p_nurse_id bigint)
@@ -120,6 +124,29 @@ as $$
   select a.ward from private.current_account() a where private.ward_role(a.ward) = 'admin'
 $$;
 
+-- 変更履歴の「誰が」「いつ」は、送られてきた内容ではなくサーバーが決める
+create function private.audit_stamp()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+declare a private.accounts; ward text := tg_argv[0];
+begin
+  a := private.current_account();
+  if a.id is not null then
+    new.user_type := a.role;
+    if a.role = 'staff' then
+      new.nurse_id := a.nurse_id;
+      if new.action is distinct from 'request_change' then raise exception 'invalid action' using errcode = '22023'; end if;
+      execute format('select name from public.%I where id = $1', ward || '_nurses') into new.nurse_name using a.nurse_id;
+      new.user_name := new.nurse_name;
+    end if;
+  end if;
+  new.created_at := now();
+  new.action := left(new.action, 50);  new.user_name := left(new.user_name, 100); new.nurse_name := left(new.nurse_name, 100);
+  new.old_value := left(new.old_value, 200); new.new_value := left(new.new_value, 200); new.details := left(new.details, 1000);
+  return new;
+end $$;
+
 -- ============================================================
 -- 4. 行ごとのアクセス制御
 -- ============================================================
@@ -153,6 +180,19 @@ begin
     execute format('create policy staff_delete_own on public.%I for delete to authenticated using (nurse_id = (select private.my_nurse_id(%L)))', w||'_requests', w);
     execute format('create policy staff_read on public.%I for select to authenticated using ((select private.ward_role(%L)) = ''staff'' and key not in (''adminPassword'',''nightNgPairs'',''nurseShiftPrefs'') and key not like ''prevMonth-%%'')', w||'_settings', w);
     execute format('create policy staff_insert_own on public.%I for insert to authenticated with check (user_type = ''staff'' and nurse_id = (select private.my_nurse_id(%L)))', w||'_audit_log', w);
+  end loop;
+
+  -- 職員が書き込める2種類の表は、入れられる項目と値を絞る。
+  -- 画面を通さずに直接送られても、番号・日時の偽装や異常な値を受け付けない。
+  foreach w in array array['hcu','emergency','w4','w3','e3','e4','f5','outpatient'] loop
+    tbl := w || '_requests';
+    execute format('revoke insert, update on public.%I from authenticated', tbl);
+    execute format('grant insert (nurse_id, year, month, day, shift_type), update (nurse_id, year, month, day, shift_type) on public.%I to authenticated', tbl);
+    execute format('alter table public.%I add constraint %I check (year between 2020 and 2100 and month between 0 and 11 and day between 1 and 31 and char_length(shift_type) between 1 and 20) not valid', tbl, tbl || '_valid');
+    tbl := w || '_audit_log';
+    execute format('revoke insert, update on public.%I from authenticated', tbl);
+    execute format('grant insert (action, user_type, user_name, nurse_id, nurse_name, year, month, day, old_value, new_value, details) on public.%I to authenticated', tbl);
+    execute format('create trigger audit_stamp before insert on public.%I for each row execute function private.audit_stamp(%L)', tbl, w);
   end loop;
 
   foreach tbl in array array['schedule_drafts','pattern_choice_events'] loop

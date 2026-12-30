@@ -215,7 +215,7 @@ const ShiftPickerPopover = ({
   onClose: () => void;
 }) => {
   const popX = Math.min(x, window.innerWidth - 320);
-  const popY = y + window.scrollY;
+  const popY = y;
   const showAbove = y > window.innerHeight - 250;
 
   // anchorTop が渡された場合は、実寸を測ってビューポート内に必ず収める。
@@ -259,7 +259,7 @@ const ShiftPickerPopover = ({
         } : {
           left: `${popX}px`,
           top: showAbove ? undefined : `${popY + 4}px`,
-          bottom: showAbove ? `${window.innerHeight - y + window.scrollY + 4}px` : undefined,
+          bottom: showAbove ? `${window.innerHeight - y + 4}px` : undefined,
         }}
       >
         <div className="flex justify-between items-center mb-2">
@@ -1842,7 +1842,9 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
 
         if (!response.ok) {
           const err = await response.text();
-          throw new Error(`API Error: ${response.status} ${err}`);
+          let detail = '';
+          try { detail = JSON.parse(err).detail; } catch { /* 本文がJSONでないとき */ }
+          throw new Error(typeof detail === 'string' && detail ? detail : `サーバーエラー（${response.status}）`);
         }
 
         const result = await response.json();
@@ -6223,7 +6225,7 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
               ];
 
               const popX = Math.min(editingCell.x, window.innerWidth - 320);
-              const popY = editingCell.y + window.scrollY;
+              const popY = editingCell.y;
               const showAbove = editingCell.y > window.innerHeight - 250;
 
               return (
@@ -6237,7 +6239,7 @@ const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU'
                     style={{
                       left: `${popX}px`,
                       top: showAbove ? undefined : `${popY + 4}px`,
-                      bottom: showAbove ? `${window.innerHeight - editingCell.y + window.scrollY + 4}px` : undefined,
+                      bottom: showAbove ? `${window.innerHeight - editingCell.y + 4}px` : undefined,
                     }}
                   >
                     <div className="flex justify-between items-center mb-2">

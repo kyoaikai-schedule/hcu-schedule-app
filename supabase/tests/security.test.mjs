@@ -146,8 +146,15 @@ test('職員: 自分の希望だけ書ける。秘密の設定は見えない', 
     assert.equal((await c.rpc('my_prev_month', { p_ward: w, p_key: 'nightNgPairs' })).data, null);
     const log = { action: 'request_change', user_type: 'staff', nurse_id: 2 };
     assert.equal((await c.from(`${w}_audit_log`).insert(log)).error, null);
-    assert.ok((await c.from(`${w}_audit_log`).insert({ ...log, user_type: 'admin' })).error);
-    assert.ok((await c.from(`${w}_audit_log`).insert({ ...log, nurse_id: 1 })).error);
+    // 名義を偽っても、サーバーが本人の名前に直す。日時は送れない
+    assert.equal((await c.from(`${w}_audit_log`).insert({ ...log, user_type: 'admin', nurse_id: 1, user_name: '別人', nurse_name: '別人', details: 'x'.repeat(5000) })).error, null);
+    assert.equal(sql(`select distinct user_type||nurse_id||user_name||nurse_name from public.${w}_audit_log`), 'staff2試験二子試験二子');
+    assert.equal(sql(`select max(length(details)) from public.${w}_audit_log`), '1000');
+    assert.ok((await c.from(`${w}_audit_log`).insert({ ...log, created_at: '2020-01-01' })).error);
+    assert.ok((await c.from(`${w}_audit_log`).insert({ ...log, action: 'schedule_generate' })).error);
+    const req = { nurse_id: 2, year: 2026, month: 11, day: 20, shift_type: '休' };
+    for (const bad of [{ day: 99 }, { day: 0 }, { month: 12 }, { month: -1 }, { year: 9999 }, { shift_type: 'x'.repeat(21) }, { shift_type: '' }, { id: 2000000000 }, { created_at: '2020-01-01' }])
+      assert.ok((await c.from(`${w}_requests`).insert({ ...req, ...bad })).error, JSON.stringify(bad));
     assert.equal((await c.from(`${w}_audit_log`).select('*')).data.length, 0);
     assert.equal((await c.from('schedule_drafts').select('*')).data.length, 0);
   }
@@ -191,6 +198,24 @@ test('普通の編集(名前・並び順)では番号は切れない', async () 
   const n = (await a.from('w4_nurses').select('*').eq('id', 1).single()).data;
   await a.from('w4_nurses').upsert({ ...n, display_order: 9 }, { onConflict: 'id' });
   assert.equal((await call({ action: 'login_staff', ward: 'w4', code: codes.w4[1] })).status, 200);
+});
+
+test('自分でパスワードを設定して入り直しても、何も見えない', async () => {
+  const code = (await as(adminTok.w3).rpc('issue_staff_codes', { p_ward: 'w3', p_nurse_ids: [2] })).data.codes[0].code;
+  const l = await call({ action: 'login_staff', ward: 'w3', code });
+  const c = createClient(URL_, ANON, opts);
+  await c.auth.setSession({ access_token: l.body.access_token, refresh_token: l.body.refresh_token });
+  const { data } = await c.auth.getUser();
+  await c.auth.updateUser({ password: 'kage-no-password-1' });
+  const d = createClient(URL_, ANON, opts);
+  const s = await d.auth.signInWithPassword({ email: data.user.email, password: 'kage-no-password-1' });
+  if (s.data.session) {
+    assert.equal((await d.rpc('whoami')).data.length, 0);
+    assert.equal((await d.from('w3_nurses').select('*')).data.length, 0);
+  }
+  // 正規のログインは、更新後も使い続けられる
+  assert.equal((await c.auth.refreshSession()).error, null);
+  assert.equal((await c.rpc('whoami')).data.length, 1);
 });
 
 test('勝手に登録した利用者は何も見えない', async () => {
