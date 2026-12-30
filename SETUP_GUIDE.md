@@ -18,7 +18,7 @@
 2. プロジェクト「4W_nurse-schedule」を選択
 3. 左メニューの「**SQL Editor**」をクリック
 4. 「**New query**」をクリック
-5. `supabase_setup.sql` の内容を全て貼り付け
+5. hcu-schedule-app の `supabase/migrations/20261230000000_ward_security.sql` を貼り付け（適用済みなら不要。`supabase_setup.sql` は使わない）
 6. 「**Run**」をクリック
 7. 「Success」と表示されれば完了
 
@@ -88,7 +88,7 @@ nurse-schedule-v3/
 
 1. Vercelが提供するURLにアクセス
 2. ログイン画面が表示されれば成功！
-3. 管理者パスワード: `admin123`
+3. 管理者の仮パスワードは、SQL Editor で `select private.reset_admin_password('部署の記号');` を実行して作る（1回だけ表示される）
 
 ### manifest.jsonの確認
 ブラウザで `https://あなたのドメイン.vercel.app/manifest.json` にアクセス

@@ -1,0 +1,4 @@
+project_id = "kinmu"
+
+[functions.ward-auth]
+verify_jwt = false

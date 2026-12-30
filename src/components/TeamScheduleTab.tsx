@@ -9,6 +9,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Users, Sparkles, X, RefreshCw, Save, FolderOpen, Trash2, Star, ChevronDown, ChevronRight } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { solverHeaders } from '../lib/auth';
 import { getJapaneseHolidays } from '../utils/holidays';
 
 interface NurseLite {
@@ -604,10 +605,7 @@ export default function TeamScheduleTab({
 
       const response = await fetch(`${solverAPIUrl}/solve_team`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-API-Key': solverAPIKey,
-        },
+        headers: await solverHeaders(solverAPIKey),
         body: JSON.stringify(reqBody),
         signal: controller.signal,
       });

@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Calendar, CalendarDays, Settings, Moon, Sun, Clock, RefreshCw, AlertCircle, CheckCircle, Plus, Trash2, LogOut, Lock, Download, Upload, Edit2, Save, X, Eye, Users, FileSpreadsheet, Activity, Maximize2, Minimize2, ChevronUp, ChevronDown, RotateCcw, History, BarChart3, UserX, List, Shield, GripVertical } from 'lucide-react';
 import * as XLSX from 'xlsx-js-style';
-import { supabase } from './lib/supabase';
+import { createDBFunctions } from './lib/db';
+import { solverHeaders, type WardSession } from './lib/auth';
+import { notifyError, notifyInfo, notifySaveError, setUnsaved } from './lib/notify';
+import { PasswordChangeForm } from './components/AuthGate';
+import { StaffCodesModal } from './components/StaffCodesModal';
 import { validateRequests, buildConflictMap, RequestConflict } from './utils/validateRequests';
 import { getJapaneseHolidays } from './utils/holidays';
 import TeamScheduleTab from './components/TeamScheduleTab';
@@ -113,119 +117,9 @@ const sanitizeShift = (s: any): string | null => {
   return VALID_SHIFTS.includes(str) ? str : null;
 };
 
-// Supabase DB操作関数（prefix で部門テーブルを切り替え）
-const createDBFunctions = (prefix: string) => {
-  const t = (name: string) => `${prefix}_${name}`;
-
-  const fetchNursesFromDB = async () => {
-    const { data, error } = await supabase.from(t('nurses')).select('*').order('display_order', { ascending: true }).order('id', { ascending: true });
-    if (error) throw error;
-    return data || [];
-  };
-  const upsertNurseToDB = async (nurse: any) => {
-    const { error } = await supabase.from(t('nurses')).upsert(nurse, { onConflict: 'id' });
-    if (error) throw error;
-  };
-  const deleteNurseFromDB = async (id: number) => {
-    const { error } = await supabase.from(t('nurses')).delete().eq('id', id);
-    if (error) throw error;
-  };
-  const fetchRequestsFromDB = async (year: number, month: number) => {
-    const { data, error } = await supabase.from(t('requests')).select('*').eq('year', year).eq('month', month);
-    if (error) throw error;
-    return data || [];
-  };
-  const upsertRequestToDB = async (nurseId: number, year: number, month: number, day: number, shiftType: string) => {
-    const { error } = await supabase.from(t('requests')).upsert(
-      { nurse_id: nurseId, year, month, day, shift_type: shiftType },
-      { onConflict: 'nurse_id,year,month,day' }
-    );
-    if (error) throw error;
-  };
-  const deleteRequestFromDB = async (nurseId: number, year: number, month: number, day: number) => {
-    const { error } = await supabase.from(t('requests')).delete()
-      .eq('nurse_id', nurseId).eq('year', year).eq('month', month).eq('day', day);
-    if (error) throw error;
-  };
-  const fetchSchedulesFromDB = async (year: number, month: number) => {
-    const { data, error } = await supabase.from(t('schedules')).select('*').eq('year', year).eq('month', month);
-    if (error) throw error;
-    return data || [];
-  };
-  const saveSchedulesToDB = async (year: number, month: number, scheduleData: Record<number, (string | null)[]>) => {
-    await supabase.from(t('schedules')).delete().eq('year', year).eq('month', month);
-    const rows: any[] = [];
-    Object.entries(scheduleData).forEach(([nurseId, shifts]) => {
-      (shifts as (string | null)[]).forEach((shift, dayIndex) => {
-        if (shift) rows.push({ nurse_id: parseInt(nurseId), year, month, day: dayIndex + 1, shift });
-      });
-    });
-    if (rows.length > 0) {
-      const { error } = await supabase.from(t('schedules')).insert(rows);
-      if (error) throw error;
-    }
-  };
-  const updateScheduleCellInDB = async (nurseId: number, year: number, month: number, day: number, shift: string | null) => {
-    if (shift) {
-      await supabase.from(t('schedules')).upsert(
-        { nurse_id: nurseId, year, month, day, shift },
-        { onConflict: 'nurse_id,year,month,day' }
-      );
-    } else {
-      await supabase.from(t('schedules')).delete()
-        .eq('nurse_id', nurseId).eq('year', year).eq('month', month).eq('day', day);
-    }
-  };
-  const fetchSettingFromDB = async (key: string) => {
-    const { data, error } = await supabase.from(t('settings')).select('value').eq('key', key).single();
-    if (error && error.code !== 'PGRST116') throw error;
-    return data?.value || null;
-  };
-  const saveSettingToDB = async (key: string, value: string) => {
-    await supabase.from(t('settings')).upsert(
-      { key, value, updated_at: new Date().toISOString() },
-      { onConflict: 'key' }
-    );
-  };
-
-  const insertAuditLog = async (log: { action: string; user_type?: string; user_name?: string; nurse_id?: number; nurse_name?: string; year?: number; month?: number; day?: number; old_value?: string; new_value?: string; details?: string }) => {
-    try {
-      await supabase.from(t('audit_log')).insert({ ...log, user_type: log.user_type || 'admin' });
-    } catch (e) { console.error('Audit log error:', e); }
-  };
-  const fetchAuditLogs = async (limit: number = 100) => {
-    const { data } = await supabase.from(t('audit_log')).select('*').order('created_at', { ascending: false }).limit(limit);
-    return data || [];
-  };
-  const deleteAuditLogs = async () => {
-    await supabase.from(t('audit_log')).delete().gte('id', 0);
-  };
-
-  return {
-    t, fetchNursesFromDB, upsertNurseToDB, deleteNurseFromDB,
-    fetchRequestsFromDB, upsertRequestToDB, deleteRequestFromDB,
-    fetchSchedulesFromDB, saveSchedulesToDB, updateScheduleCellInDB,
-    fetchSettingFromDB, saveSettingToDB,
-    insertAuditLog, fetchAuditLogs, deleteAuditLogs,
-  };
-};
-
 // ============================================
 // ユーティリティ関数
 // ============================================
-
-// 固定アクセスコード生成（ID + 名前から常に同じコードを生成）
-const generateFixedAccessCode = (id, name) => {
-  let hash = 0;
-  const str = `${id}-${name}-hcu2025`;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  const code = Math.abs(hash % 900000) + 100000;
-  return String(code);
-};
 
 const getDaysInMonth = (year, month) => new Date(year, month + 1, 0).getDate();
 
@@ -431,31 +325,27 @@ const ShiftPickerPopover = ({
   );
 };
 
-const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' | 'ER'; onBack?: () => void }) => {
+const HcuScheduleSystem = ({ department = 'HCU', session }: { department?: 'HCU' | 'ER'; session: WardSession }) => {
   const departmentName = department === 'ER' ? '救急外来' : 'HCU';
   const dbPrefix = department === 'ER' ? 'emergency' : 'hcu';
   const {
-    t: getTableName, fetchNursesFromDB, upsertNurseToDB, deleteNurseFromDB,
-    fetchRequestsFromDB, upsertRequestToDB, deleteRequestFromDB,
-    fetchSchedulesFromDB, saveSchedulesToDB, updateScheduleCellInDB,
+    fetchNursesFromDB, upsertNurseToDB, deleteNurseFromDB,
+    fetchRequestsFromDB, upsertRequestToDB, deleteRequestFromDB, clearMonthRequestsInDB,
+    fetchSchedulesFromDB, saveSchedulesToDB, clearMonthScheduleInDB, updateScheduleCellInDB,
     fetchSettingFromDB, saveSettingToDB,
-    insertAuditLog, fetchAuditLogs, deleteAuditLogs,
-  } = createDBFunctions(dbPrefix);
-  // システムモード: 'select' | 'admin' | 'dashboard' | 'adminSchedule' | 'staff'
-  const [systemMode, setSystemMode] = useState('select');
+    insertAuditLog, fetchAuditLogs, deleteAuditLogs, diagnoseDB,
+  } = useMemo(() => createDBFunctions(dbPrefix, session.role), [dbPrefix, session.role]);
+  // システムモード: 'dashboard' | 'adminSchedule' | 'staff' (ログイン画面は AuthGate が担当)
+  const [systemMode, setSystemMode] = useState(session.role === 'admin' ? 'dashboard' : 'staff');
   
   // ダッシュボード用
   const [dashboardYear, setDashboardYear] = useState(new Date().getFullYear());
   
   // 管理者認証
-  const [isAdminAuth, setIsAdminAuth] = useState(false);
-  const [adminPassword, setAdminPassword] = useState('');
-  const [adminError, setAdminError] = useState('');
+  const isAdminAuth = session.role === 'admin';
   
   // 職員認証
-  const [staffNurseId, setStaffNurseId] = useState(null);
-  const [staffCode, setStaffCode] = useState('');
-  const [staffError, setStaffError] = useState('');
+  const [staffNurseId, setStaffNurseId] = useState<any>(session.nurseId);
   const [adminAsStaff, setAdminAsStaff] = useState(false);
   const [showDevLogin, setShowDevLogin] = useState(false);
   const [showMySchedule, setShowMySchedule] = useState(false);
@@ -519,10 +409,6 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   const [isMaximized, setIsMaximized] = useState(false); // 勤務表最大化
   const [showDeadlineSettings, setShowDeadlineSettings] = useState(false); // 締め切り設定モーダル
   const [showPasswordChange, setShowPasswordChange] = useState(false); // パスワード変更モーダル
-  const [storedAdminPassword, setStoredAdminPassword] = useState('admin123'); // DB保存パスワード
-  const [newPasswordInput, setNewPasswordInput] = useState('');
-  const [newPasswordConfirm, setNewPasswordConfirm] = useState('');
-  const [passwordChangeError, setPasswordChangeError] = useState('');
 
   // 保存状態管理
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -642,20 +528,11 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
         if (dbSchedules.length > 0) {
           const days = getDaysInMonth(targetYear, targetMonth);
           const schedData: Record<number, (string | null)[]> = {};
-          const invalidRows: any[] = [];
           dbSchedules.forEach((s: any) => {
             if (!schedData[s.nurse_id]) schedData[s.nurse_id] = new Array(days).fill(null);
             const clean = s.shift ? String(s.shift).trim() : null;
             schedData[s.nurse_id][s.day - 1] = clean;
           });
-          // 不正値をDBから削除
-          if (invalidRows.length > 0) {
-            console.log(`不正シフト値を${invalidRows.length}件削除:`, invalidRows.map(r => r.shift));
-            for (const r of invalidRows) {
-              await supabase.from(getTableName('schedules')).delete()
-                .eq('nurse_id', r.nurse_id).eq('year', r.year).eq('month', r.month).eq('day', r.day);
-            }
-          }
           // 有効データが残っているか確認
           const hasValidData = Object.values(schedData).some(arr => (arr as any[]).some(v => v !== null));
           if (hasValidData) {
@@ -775,15 +652,14 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
         const savedUseSolver = await fetchSettingFromDB('useSolverAPI');
         if (savedUseSolver !== null) setUseSolverAPI(savedUseSolver === 'true');
 
-        // 管理者パスワードの読み込み
-        const savedPw = await fetchSettingFromDB('adminPassword');
-        if (savedPw) {
-          setStoredAdminPassword(savedPw);
-        }
+        // 最後まで読み込めたときだけ、設定の自動保存を有効にする
+        // (途中で失敗したまま有効にすると、初期値で上書きしてしまう)
+        setSettingsLoaded(true);
       } catch (error: any) {
         console.error('データ読み込みエラー:', error);
+        setSettingsLoaded(false);
+        notifyError('データを読み込めませんでした。通信を確認し、画面を読み込み直してください。');
       } finally {
-        setSettingsLoaded(true);
         setIsLoading(false);
       }
     };
@@ -794,7 +670,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   useEffect(() => {
     if (!settingsLoaded || !isAdminAuth) return;
     const timer = setTimeout(() => {
-      saveSettingToDB('generateConfig', JSON.stringify(generateConfig));
+      saveSettingToDB('generateConfig', JSON.stringify(generateConfig)).catch(notifySaveError);
     }, 500);
     return () => clearTimeout(timer);
   }, [generateConfig, settingsLoaded, isAdminAuth]);
@@ -803,7 +679,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   useEffect(() => {
     if (!settingsLoaded || !isAdminAuth) return;
     const timer = setTimeout(() => {
-      saveSettingToDB('requestDeadline', JSON.stringify(requestDeadline));
+      saveSettingToDB('requestDeadline', JSON.stringify(requestDeadline)).catch(notifySaveError);
     }, 500);
     return () => clearTimeout(timer);
   }, [requestDeadline, settingsLoaded, isAdminAuth]);
@@ -812,7 +688,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   useEffect(() => {
     if (!settingsLoaded || !isAdminAuth) return;
     const timer = setTimeout(() => {
-      saveSettingToDB('customShifts', JSON.stringify(customShifts));
+      saveSettingToDB('customShifts', JSON.stringify(customShifts)).catch(notifySaveError);
     }, 500);
     return () => clearTimeout(timer);
   }, [customShifts, settingsLoaded, isAdminAuth]);
@@ -821,7 +697,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   useEffect(() => {
     if (!settingsLoaded || !isAdminAuth) return;
     const timer = setTimeout(() => {
-      saveSettingToDB('useSolverAPI', String(useSolverAPI));
+      saveSettingToDB('useSolverAPI', String(useSolverAPI)).catch(notifySaveError);
     }, 500);
     return () => clearTimeout(timer);
   }, [useSolverAPI, settingsLoaded, isAdminAuth]);
@@ -830,7 +706,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   useEffect(() => {
     if (!settingsLoaded || !isAdminAuth) return;
     const timer = setTimeout(() => {
-      saveSettingToDB('requestLimitConfig', JSON.stringify(requestLimitConfig));
+      saveSettingToDB('requestLimitConfig', JSON.stringify(requestLimitConfig)).catch(notifySaveError);
     }, 500);
     return () => clearTimeout(timer);
   }, [requestLimitConfig, settingsLoaded, isAdminAuth]);
@@ -839,7 +715,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   useEffect(() => {
     if (!settingsLoaded || !isAdminAuth) return;
     const timer = setTimeout(() => {
-      saveSettingToDB('dailyOverrides', JSON.stringify(dailyOverrides));
+      saveSettingToDB('dailyOverrides', JSON.stringify(dailyOverrides)).catch(notifySaveError);
     }, 500);
     return () => clearTimeout(timer);
   }, [dailyOverrides, settingsLoaded, isAdminAuth]);
@@ -881,11 +757,12 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
       setSaveStatus('saved');
       setLastSavedAt(new Date());
       setHasUnsavedChanges(false);
+      setUnsaved(false);
       // 3秒後にidle状態に戻す
       if (saveStatusTimerRef.current) clearTimeout(saveStatusTimerRef.current);
       saveStatusTimerRef.current = setTimeout(() => setSaveStatus('idle'), 3000);
     } catch (e) {
-      console.error('保存エラー:', e);
+      notifySaveError(e);
       setSaveStatus('error');
       setHasUnsavedChanges(true);
     }
@@ -893,6 +770,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
 
   // LocalStorageバックアップ保存
   const saveScheduleToLocalStorage = (scheduleData: any) => {
+    if (session.role !== 'admin') return;
     try {
       const key = `hcu-schedule-backup-${targetYear}-${targetMonth}`;
       localStorage.setItem(key, JSON.stringify(scheduleData));
@@ -925,6 +803,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
 
   // バージョン管理: LocalStorage読み込み
   const loadVersionsFromLocalStorage = (year: number, month: number) => {
+    if (session.role !== 'admin') return;
     try {
       const key = `scheduleVersions-${dbPrefix}-${year}-${month}`;
       const data = localStorage.getItem(key);
@@ -945,6 +824,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
 
   // バージョン管理: LocalStorage保存
   const saveVersionsToLocalStorage = (versions: ScheduleVersion[], nextVer: number) => {
+    if (session.role !== 'admin') return;
     try {
       const key = `scheduleVersions-${dbPrefix}-${targetYear}-${targetMonth}`;
       localStorage.setItem(key, JSON.stringify({ versions, nextVersionNumber: nextVer }));
@@ -968,13 +848,9 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
       return reqMap;
     } catch (e) {
       console.error('リクエスト再読み込みエラー:', e);
+      notifyError('最新の休み希望を読み込めませんでした。通信を確認してください。');
       return null;
     }
-  };
-
-  // nursesの変更をSupabaseに保存
-  const saveNurseToDB = async (nurseData: any) => {
-    try { await upsertNurseToDB(nurseData); } catch (e) { console.error('保存エラー:', e); }
   };
 
   // requestsの変更をSupabaseに保存
@@ -1050,12 +926,6 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   
   const daysInMonth = getDaysInMonth(targetYear, targetMonth);
 
-  // 各看護師にアクセスコードを付与
-  const nursesWithCodes = useMemo(() =>
-    activeNurses.map(n => ({
-      ...n,
-      accessCode: generateFixedAccessCode(n.id, n.name)
-    })), [activeNurses]);
 
   // 希望シフトのリアルタイム検証 (2連夜勤・chainズレ・明→夜)
   const requestConflicts: RequestConflict[] = useMemo(() => {
@@ -1234,7 +1104,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
     try {
       await saveSchedulesToDB(targetYear, targetMonth, restoredData);
     } catch (e) {
-      console.error('バージョン復元DB保存エラー:', e);
+      notifySaveError(e);
     }
     setShowVersionHistory(false);
   };
@@ -1255,43 +1125,8 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   // 管理者機能
   // ============================================
 
-  const handleAdminLogin = () => {
-    const devPassword = import.meta.env.VITE_DEV_PASSWORD || '';
-    if (adminPassword === storedAdminPassword || (devPassword && adminPassword === devPassword)) {
-      setIsAdminAuth(true);
-      setAdminError('');
-      setSystemMode('dashboard');
-    } else {
-      setAdminError('パスワードが正しくありません');
-    }
-  };
-
-  const handlePasswordChange = async () => {
-    setPasswordChangeError('');
-    if (!newPasswordInput || newPasswordInput.length < 4) {
-      setPasswordChangeError('パスワードは4文字以上にしてください');
-      return;
-    }
-    if (newPasswordInput !== newPasswordConfirm) {
-      setPasswordChangeError('パスワードが一致しません');
-      return;
-    }
-    try {
-      await saveSettingToDB('adminPassword', newPasswordInput);
-      setStoredAdminPassword(newPasswordInput);
-      setShowPasswordChange(false);
-      setNewPasswordInput('');
-      setNewPasswordConfirm('');
-      alert('✅ パスワードを変更しました');
-    } catch (e) {
-      setPasswordChangeError('保存に失敗しました');
-    }
-  };
-
   const handleAdminLogout = () => {
-    setIsAdminAuth(false);
-    setAdminPassword('');
-    setSystemMode('select');
+    session.logout();
   };
 
   const addNurse = () => {
@@ -1309,7 +1144,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
       display_order: maxOrder + 1
     };
     setNurses([...nurses, newNurse]);
-    saveWithStatus(async () => { await upsertNurseToDB(newNurse); });
+    saveWithStatus(async () => { await upsertNurseToDB(newNurse); notifyInfo(`${newNurse.name}さんを登録しました。月の画面の「コード発行」から、休み希望を入力するための番号を発行してください。`); });
     setShowAddNurse(false);
     setNewNurseData({ name: '', position: '一般' });
   };
@@ -1329,8 +1164,10 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
       n.id === current.id ? { ...n, display_order: newCurrentOrder } :
       n.id === swap.id ? { ...n, display_order: newSwapOrder } : n
     ));
-    await upsertNurseToDB({ ...current, display_order: newCurrentOrder });
-    await upsertNurseToDB({ ...swap, display_order: newSwapOrder });
+    await saveWithStatus(async () => {
+      await upsertNurseToDB({ ...current, display_order: newCurrentOrder });
+      await upsertNurseToDB({ ...swap, display_order: newSwapOrder });
+    });
   };
 
   // ドラッグ&ドロップで draggedId を targetId の位置へ移動する。
@@ -1353,9 +1190,9 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
     if (changed.length === 0) return;
     const byId = new Map<number, any>(changed.map(n => [n.id, n]));
     setNurses(prev => prev.map(n => byId.get(n.id) || n));
-    for (const n of changed) {
-      await upsertNurseToDB(n);
-    }
+    await saveWithStatus(async () => {
+      for (const n of changed) await upsertNurseToDB(n);
+    });
   };
 
   const resetDisplayOrder = async () => {
@@ -1660,13 +1497,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
     // ★★★ 前月データ反映後、既存の勤務表を消去（希望＋前月データから再生成させる）★★★
     setSchedule(null);
     clearScheduleFromLocalStorage();
-    (async () => {
-      try {
-        await supabase.from(getTableName('schedules')).delete()
-          .eq('year', targetYear).eq('month', targetMonth);
-        console.log('前月データ反映のため勤務表を消去しました');
-      } catch (e) { console.error('勤務表消去エラー:', e); }
-    })();
+    saveWithStatus(() => clearMonthScheduleInDB(targetYear, targetMonth));
     
     // プレビュー状態をクリア
     setPrevMonthRawData([]);
@@ -1841,11 +1672,11 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
 
     const generationNurses = activeNurses.filter(n => !nurseShiftPrefs[n.id]?.excludeFromGeneration);
 
-    const nurseData = generationNurses.map(n => {
+    const nurseData = generationNurses.map((n, i) => {
       const pr = nurseShiftPrefs[n.id] || {} as any;
       return {
         id: n.id,
-        name: n.name,
+        name: `職員${i + 1}`, // 氏名は送らない（結果は id で突き合わせる）
         position: n.position,
         noNightShift: pr.noNightShift || false,
         noDayShift: pr.noDayShift || false,
@@ -2002,10 +1833,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
 
         const response = await fetch(`${solverAPIUrl}/solve`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-API-Key': solverAPIKey,
-          },
+          headers: await solverHeaders(solverAPIKey),
           body: JSON.stringify(reqBody),
           signal: controller.signal,
         });
@@ -3595,51 +3423,18 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
     XLSX.writeFile(wb, `${departmentName}_希望一覧_${targetYear}年${targetMonth + 1}月_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
-  // アクセスコード一覧をコピー
-  const copyAllCodes = () => {
-    const codes = nursesWithCodes.map(n => 
-      `${n.name}（${n.position}）: ${n.accessCode}`
-    ).join('\n');
-    navigator.clipboard.writeText(codes).then(() => {
-      alert('全員分のアクセスコードをコピーしました');
-    });
-  };
-
   // ============================================
   // 職員機能
   // ============================================
 
-  const [dbStatus, setDbStatus] = useState<'ok' | 'error' | 'testing' | null>(null);
-  const [dbError, setDbError] = useState('');
-
-  const handleStaffLogin = async () => {
-    const nurse = nursesWithCodes.find(n => n.accessCode === staffCode);
-    if (nurse) {
-      setStaffNurseId(nurse.id);
-      setStaffError('');
-      // ★ 最新データをDBから再取得（他のデバイスで入力されたデータを反映）
-      setDbStatus('testing');
-      try {
-        await reloadRequestsFromDB();
-        setDbStatus('ok');
-      } catch (e: any) {
-        setDbStatus('error');
-        setDbError(e?.message || 'DB接続エラー');
-        console.error('DB接続テスト失敗:', e);
-      }
-    } else {
-      setStaffError('アクセスコードが正しくありません');
-    }
-  };
 
   const handleStaffLogout = () => {
-    setStaffNurseId(null);
-    setStaffCode('');
     if (adminAsStaff) {
+      setStaffNurseId(null);
       setAdminAsStaff(false);
       setSystemMode('dashboard');
     } else {
-      setSystemMode('select');
+      session.logout();
     }
   };
 
@@ -3938,118 +3733,6 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
   // 画面レンダリング
   // ============================================
 
-  // システム選択画面
-  if (systemMode === 'select') {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-teal-50 to-cyan-100 flex items-center justify-center p-6">
-        <div className="bg-white/80 backdrop-blur-sm rounded-3xl shadow-2xl p-10 w-full max-w-lg border border-white/50">
-          <div className="text-center mb-10">
-            <div className="bg-gradient-to-br from-teal-500 to-cyan-600 p-5 rounded-2xl inline-block mb-5 shadow-lg">
-              <Calendar className="text-white" size={56} />
-            </div>
-            <h1 className="text-3xl font-bold text-gray-800 mb-2">{departmentName}勤務表システム</h1>
-            <p className="text-lg font-bold text-indigo-600">{targetYear}年{targetMonth + 1}月</p>
-          </div>
-
-          <div className="space-y-4">
-            <button
-              onClick={() => setSystemMode('admin')}
-              className="w-full px-6 py-5 bg-gradient-to-r from-teal-600 to-cyan-600 text-white rounded-2xl font-semibold text-lg shadow-lg hover:shadow-xl transition-all hover:scale-[1.02] flex items-center justify-center gap-3"
-            >
-              <Lock size={24} />
-              管理者ログイン
-            </button>
-            
-            <div className="relative py-4">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-gray-200"></div>
-              </div>
-              <div className="relative flex justify-center">
-                <span className="bg-white px-4 text-sm text-gray-500">または</span>
-              </div>
-            </div>
-            
-            <button
-              onClick={() => setSystemMode('staff')}
-              className="w-full px-6 py-5 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-2xl font-semibold text-lg shadow-lg hover:shadow-xl transition-all hover:scale-[1.02] flex items-center justify-center gap-3"
-            >
-              <Users size={24} />
-              職員用（休み希望入力）
-            </button>
-          </div>
-
-          {onBack && (
-            <button
-              onClick={onBack}
-              className="w-full mt-6 px-4 py-3 text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-xl transition-colors text-sm"
-            >
-              ← 共愛会勤務表管理ポータルに戻る
-            </button>
-          )}
-
-          <p className="text-center text-xs text-gray-400 mt-8">
-            データはサーバーに安全に保存されます
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  // 管理者ログイン画面
-  if (systemMode === 'admin' && !isAdminAuth) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-teal-50 to-cyan-100 flex items-center justify-center p-6">
-        <div className="bg-white/80 backdrop-blur-sm rounded-3xl shadow-2xl p-10 w-full max-w-md border border-white/50">
-          <button
-            onClick={() => setSystemMode('select')}
-            className="mb-6 text-gray-500 hover:text-gray-700 flex items-center gap-1"
-          >
-            ← 戻る
-          </button>
-          
-          <div className="text-center mb-8">
-            <div className="bg-gradient-to-br from-teal-500 to-cyan-600 p-4 rounded-2xl inline-block mb-4 shadow-lg">
-              <Lock className="text-white" size={40} />
-            </div>
-            <h1 className="text-2xl font-bold text-gray-800">管理者ログイン</h1>
-          </div>
-
-          <div className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">パスワード</label>
-              <input
-                type="password"
-                value={adminPassword}
-                onChange={(e) => setAdminPassword(e.target.value)}
-                onKeyPress={(e) => e.key === 'Enter' && handleAdminLogin()}
-                className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-indigo-500 focus:outline-none transition-colors"
-                placeholder="管理者パスワード"
-              />
-            </div>
-            
-            {adminError && (
-              <div className="text-sm text-red-600 bg-red-50 p-3 rounded-lg">
-                {adminError}
-              </div>
-            )}
-            
-            <button
-              onClick={handleAdminLogin}
-              className="w-full px-6 py-3 bg-gradient-to-r from-teal-600 to-cyan-600 text-white rounded-xl font-semibold shadow-lg hover:shadow-xl transition-all"
-            >
-              ログイン
-            </button>
-          </div>
-
-          <div className="mt-6 text-xs text-gray-500 bg-gray-50 p-4 rounded-xl">
-            <p>初期パスワード: <code className="bg-gray-200 px-2 py-0.5 rounded">admin123</code></p>
-            <p className="mt-1">※ ダッシュボードから変更できます</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   // ダッシュボード画面
   if (systemMode === 'dashboard' && isAdminAuth) {
     const months = [
@@ -4111,7 +3794,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                 <button onClick={() => setShowRequestLimits(true)} className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg text-sm flex items-center gap-1">
                   <Shield size={16} /> 希望制限
                 </button>
-                <button onClick={() => { setShowPasswordChange(true); setNewPasswordInput(''); setNewPasswordConfirm(''); setPasswordChangeError(''); }} className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg text-sm flex items-center gap-1">
+                <button onClick={() => setShowPasswordChange(true)} className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg text-sm flex items-center gap-1">
                   <Lock size={16} /> パスワード変更
                 </button>
                 <button onClick={handleAdminLogout} className="px-3 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg text-sm flex items-center gap-1">
@@ -4614,36 +4297,8 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                   <X size={24} />
                 </button>
               </div>
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">新しいパスワード</label>
-                  <input
-                    type="password"
-                    value={newPasswordInput}
-                    onChange={(e) => setNewPasswordInput(e.target.value)}
-                    className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-amber-500 focus:outline-none"
-                    placeholder="4文字以上"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">新しいパスワード（確認）</label>
-                  <input
-                    type="password"
-                    value={newPasswordConfirm}
-                    onChange={(e) => setNewPasswordConfirm(e.target.value)}
-                    onKeyPress={(e) => e.key === 'Enter' && handlePasswordChange()}
-                    className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:border-amber-500 focus:outline-none"
-                    placeholder="もう一度入力"
-                  />
-                </div>
-                {passwordChangeError && (
-                  <div className="text-sm text-red-600 bg-red-50 p-3 rounded-lg">{passwordChangeError}</div>
-                )}
-                <button onClick={handlePasswordChange}
-                  className="w-full px-4 py-3 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-semibold transition-colors">
-                  パスワードを変更
-                </button>
-              </div>
+              <p className="text-sm text-gray-600 mb-4">変更すると、他の端末でログイン中の管理者は全員ログアウトされます。</p>
+              <PasswordChangeForm ward={dbPrefix} onDone={() => { setShowPasswordChange(false); notifyInfo('パスワードを変更しました。'); }} />
             </div>
           </div>
         )}
@@ -5240,87 +4895,16 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
     );
   }
 
-  // 職員ログイン画面
-  if (systemMode === 'staff' && !staffNurseId) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-emerald-50 via-teal-50 to-cyan-100 flex items-center justify-center p-6">
-        <div className="bg-white/80 backdrop-blur-sm rounded-3xl shadow-2xl p-10 w-full max-w-md border border-white/50">
-          <button
-            onClick={() => setSystemMode('select')}
-            className="mb-6 text-gray-500 hover:text-gray-700 flex items-center gap-1"
-          >
-            ← 戻る
-          </button>
-          
-          <div className="text-center mb-8">
-            <div className="bg-gradient-to-br from-emerald-500 to-teal-500 p-4 rounded-2xl inline-block mb-4 shadow-lg">
-              <Users className="text-white" size={40} />
-            </div>
-            <h1 className="text-2xl font-bold text-gray-800">休み希望入力</h1>
-            <p className="text-lg text-emerald-600 font-bold mt-1">{targetYear}年{targetMonth + 1}月分</p>
-          </div>
-
-          <div className="space-y-4">
-            {/* 対象年月 */}
-            <div className="bg-gray-50 rounded-xl p-4">
-              <label className="block text-sm font-medium text-gray-700 mb-2 text-center">対象年月</label>
-              <div className="flex justify-center gap-2">
-                <select value={targetYear} onChange={(e) => setTargetYear(parseInt(e.target.value))}
-                  className="px-3 py-2 border-2 border-gray-200 rounded-lg focus:border-emerald-500 focus:outline-none">
-                  {[2025, 2026, 2027].map(y => <option key={y} value={y}>{y}年</option>)}
-                </select>
-                <select value={targetMonth} onChange={(e) => setTargetMonth(parseInt(e.target.value))}
-                  className="px-3 py-2 border-2 border-gray-200 rounded-lg focus:border-emerald-500 focus:outline-none">
-                  {Array.from({ length: 12 }, (_, i) => <option key={i} value={i}>{i + 1}月</option>)}
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">アクセスコード（6桁）</label>
-              <input
-                type="text"
-                value={staffCode}
-                onChange={(e) => {
-                  setStaffCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6));
-                  setStaffError('');
-                }}
-                onKeyPress={(e) => e.key === 'Enter' && staffCode.length === 6 && handleStaffLogin()}
-                className="w-full px-4 py-4 border-2 border-gray-200 rounded-xl text-center text-3xl font-mono tracking-widest focus:border-emerald-500 focus:outline-none transition-colors"
-                placeholder="000000"
-                maxLength={6}
-              />
-            </div>
-            
-            {staffError && (
-              <div className="text-sm text-red-600 bg-red-50 p-3 rounded-lg">
-                {staffError}
-              </div>
-            )}
-            
-            <button
-              onClick={handleStaffLogin}
-              disabled={staffCode.length !== 6}
-              className="w-full px-6 py-3 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-xl font-semibold shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              入力画面へ
-            </button>
-          </div>
-
-          <div className="mt-6 text-xs text-gray-500 bg-gray-50 p-4 rounded-xl">
-            <p>アクセスコードは管理者から配布されます</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   // 職員用休み希望入力画面
   if (systemMode === 'staff' && staffNurseId) {
-    const nurse = nursesWithCodes.find(n => n.id === staffNurseId);
+    const nurse = activeNurses.find(n => n.id === staffNurseId);
     if (!nurse) {
-      setStaffNurseId(null);
-      return null;
+      return (
+        <div className="min-h-screen bg-gradient-to-br from-emerald-50 via-teal-50 to-cyan-100 flex flex-col items-center justify-center gap-4 p-6">
+          <p className="text-gray-600">{isLoading ? '読み込んでいます...' : '職員の情報を読み込めませんでした。'}</p>
+          {!isLoading && <button onClick={handleStaffLogout} className="px-4 py-2 bg-white rounded-xl shadow">戻る</button>}
+        </div>
+      );
     }
 
     const monthKey = `${targetYear}-${targetMonth}`;
@@ -5340,7 +4924,18 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                   <h1 className="text-xl md:text-2xl font-bold text-gray-800">{nurse.name}さん</h1>
                   {adminAsStaff && <span className="text-xs px-2 py-1 bg-purple-100 text-purple-700 rounded-full font-bold">管理者モード</span>}
                 </div>
-                <p className="text-lg font-bold text-emerald-600">{targetYear}年{targetMonth + 1}月の休み希望入力</p>
+                <div className="flex flex-wrap items-center gap-2 mt-1 text-lg font-bold text-emerald-600">
+                  <select aria-label="対象の年" value={targetYear} onChange={(e) => setTargetYear(parseInt(e.target.value))} className="px-2 py-1 border-2 border-emerald-200 rounded-lg bg-white">
+                    {Array.from(new Set([targetYear, ...[-1, 0, 1].map(d => new Date().getFullYear() + d)])).sort().map(y => <option key={y} value={y}>{y}年</option>)}
+                  </select>
+                  <select aria-label="対象の月" value={targetMonth} onChange={(e) => setTargetMonth(parseInt(e.target.value))} className="px-2 py-1 border-2 border-emerald-200 rounded-lg bg-white">
+                    {Array.from({ length: 12 }, (_, i) => <option key={i} value={i}>{i + 1}月</option>)}
+                  </select>
+                  <span>の休み希望入力</span>
+                </div>
+                {saveStatus === 'saving' && <p className="text-sm text-blue-600">保存中...</p>}
+                {saveStatus === 'saved' && <p className="text-sm text-emerald-700">✓ 保存しました</p>}
+                {saveStatus === 'error' && <p className="text-sm font-bold text-red-600">保存できていません</p>}
               </div>
               <div className="flex gap-2 self-start">
                 <button
@@ -5435,25 +5030,6 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
               </div>
             );
           })()}
-
-          {/* DB接続状態 */}
-          {dbStatus === 'error' && (
-            <div className="bg-red-50 border-2 border-red-400 rounded-xl p-4 mb-6">
-              <div className="flex items-center gap-3">
-                <div className="text-2xl">⚠️</div>
-                <div>
-                  <p className="text-sm font-bold text-red-700">データベース接続エラー</p>
-                  <p className="text-red-600 text-sm">入力した希望が保存されない可能性があります。管理者にお知らせください。</p>
-                  <p className="text-red-400 text-xs mt-1">詳細: {dbError}</p>
-                </div>
-              </div>
-            </div>
-          )}
-          {dbStatus === 'testing' && (
-            <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mb-6">
-              <p className="text-sm text-blue-700">🔄 データベース接続を確認中...</p>
-            </div>
-          )}
 
           {/* 提出期限 */}
           <div className="bg-orange-50 border border-orange-200 rounded-xl p-4 mb-6">
@@ -5757,37 +5333,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                 コード発行
               </button>
               <button
-                onClick={async () => {
-                  const results: string[] = [];
-                  try {
-                    const { error: r1 } = await supabase.from(getTableName('requests')).select('nurse_id').limit(1);
-                    results.push(r1 ? '❌ requests READ: ' + r1.message : '✅ requests READ: OK');
-                  } catch (e: any) { results.push('❌ requests READ: ' + e.message); }
-                  try {
-                    const { error: w1 } = await supabase.from(getTableName('requests')).upsert(
-                      { nurse_id: 99999, year: 1999, month: 0, day: 99, shift_type: 'test' },
-                      { onConflict: 'nurse_id,year,month,day' }
-                    );
-                    if (w1) { results.push('❌ requests WRITE: ' + w1.message); }
-                    else {
-                      results.push('✅ requests WRITE: OK');
-                      await supabase.from(getTableName('requests')).delete().eq('nurse_id', 99999);
-                    }
-                  } catch (e: any) { results.push('❌ requests WRITE: ' + e.message); }
-                  try {
-                    const { error: r2 } = await supabase.from(getTableName('nurses')).select('id').limit(1);
-                    results.push(r2 ? '❌ nurses READ: ' + r2.message : '✅ nurses READ: OK');
-                  } catch (e: any) { results.push('❌ nurses READ: ' + e.message); }
-                  try {
-                    const { error: r3 } = await supabase.from(getTableName('schedules')).select('id').limit(1);
-                    results.push(r3 ? '❌ schedules READ: ' + r3.message : '✅ schedules READ: OK');
-                  } catch (e: any) { results.push('❌ schedules READ: ' + e.message); }
-                  try {
-                    const { error: r4 } = await supabase.from(getTableName('settings')).select('key').limit(1);
-                    results.push(r4 ? '❌ settings READ: ' + r4.message : '✅ settings READ: OK');
-                  } catch (e: any) { results.push('❌ settings READ: ' + e.message); }
-                  alert('【DB診断結果】\n\n' + results.join('\n'));
-                }}
+                onClick={async () => alert('【DB診断結果】\n\n' + (await diagnoseDB()).join('\n'))}
                 className="px-4 py-2 bg-gray-50 hover:bg-gray-100 text-gray-600 rounded-xl flex items-center gap-2 transition-colors border border-gray-200"
               >
                 <Activity size={18} />
@@ -5885,13 +5431,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                       setSchedule(null);
                       clearScheduleFromLocalStorage();
                       // DBから勤務表データのみ削除
-                      (async () => {
-                        try {
-                          await supabase.from(getTableName('schedules')).delete()
-                            .eq('year', targetYear).eq('month', targetMonth);
-                          console.log('勤務表データを消去しました');
-                        } catch (e) { console.error('消去エラー:', e); }
-                      })();
+                      saveWithStatus(() => clearMonthScheduleInDB(targetYear, targetMonth));
                     }
                   }}
                   className="px-4 py-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl flex items-center gap-2 transition-colors border border-red-200"
@@ -6197,7 +5737,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                 newData[nurseId][dayIndex] = '管夜';
                 if (dayIndex + 1 < daysInMonth && newData[nurseId][dayIndex + 1] === '明') {
                   newData[nurseId][dayIndex + 1] = '管明';
-                  updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, '管明');
+                  updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, '管明').catch(notifySaveError);
                 }
                 return newData;
               }
@@ -6205,7 +5745,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                 newData[nurseId][dayIndex] = '夜';
                 if (dayIndex + 1 < daysInMonth && newData[nurseId][dayIndex + 1] === '管明') {
                   newData[nurseId][dayIndex + 1] = '明';
-                  updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, '明');
+                  updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, '明').catch(notifySaveError);
                 }
                 return newData;
               }
@@ -6218,19 +5758,19 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                 if (key1 in bk) {
                   if (dayIndex + 1 < daysInMonth) {
                     newData[nurseId][dayIndex + 1] = bk[key1];
-                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, bk[key1]);
+                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, bk[key1]).catch(notifySaveError);
                   }
                   delete bk[key1];
                 } else {
                   if (dayIndex + 1 < daysInMonth && newData[nurseId][dayIndex + 1] === currentAke) {
                     newData[nurseId][dayIndex + 1] = null;
-                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, null);
+                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, null).catch(notifySaveError);
                   }
                 }
                 if (key2 in bk) {
                   if (dayIndex + 2 < daysInMonth) {
                     newData[nurseId][dayIndex + 2] = bk[key2];
-                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 3, bk[key2]);
+                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 3, bk[key2]).catch(notifySaveError);
                   }
                   delete bk[key2];
                 }
@@ -6248,7 +5788,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                   if (existing1 !== '夜' && existing1 !== '管夜') {
                     bk[key1] = existing1;
                     newData[nurseId][dayIndex + 1] = akeType;
-                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, akeType);
+                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 2, akeType).catch(notifySaveError);
                   }
                 }
                 if (dayIndex + 2 < daysInMonth) {
@@ -6257,7 +5797,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                   if (existing2 !== '夜' && existing2 !== '管夜' && existing2 !== '明' && existing2 !== '管明') {
                     bk[key2] = existing2;
                     newData[nurseId][dayIndex + 2] = '休';
-                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 3, '休');
+                    updateScheduleCellInDB(nurseId, targetYear, targetMonth, dayIndex + 3, '休').catch(notifySaveError);
                   }
                 }
               }
@@ -7007,69 +6547,8 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
 
         {/* アクセスコード発行モーダル */}
         {showAccessCodes && (
-          <div className="fixed inset-0 bg-black/50 z-50 overflow-y-auto">
-            <div className="min-h-full flex items-center justify-center p-4">
-              <div className="bg-white rounded-2xl p-6 w-full max-w-4xl my-4">
-              <div className="flex justify-between items-center mb-4">
-                <h3 className="text-xl font-bold">アクセスコード一覧</h3>
-                <button
-                  onClick={() => setShowAccessCodes(false)}
-                  className="p-2 hover:bg-gray-100 rounded-full transition-colors"
-                >
-                  <X size={24} />
-                </button>
-              </div>
-              
-              <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mb-4">
-                <p className="text-sm text-blue-800">
-                  <strong>使い方：</strong>各職員にコードを伝えてください。
-                  職員はトップ画面から「職員用（休み希望入力）」を選び、コードを入力します。
-                  <br />
-                  <strong>※コードは職員名から自動生成されるため、常に同じコードが使用できます。</strong>
-                </p>
-              </div>
-              
-              <button
-                onClick={copyAllCodes}
-                className="mb-4 px-4 py-2 bg-teal-500 hover:bg-teal-600 text-white rounded-lg self-start transition-colors"
-              >
-                全員分をコピー
-              </button>
-              
-              <div className="space-y-2 max-h-96 overflow-y-auto">
-                {nursesWithCodes.map(nurse => (
-                  <div
-                    key={nurse.id}
-                    className="flex items-center justify-between p-3 bg-gray-50 hover:bg-gray-100 rounded-xl transition-colors"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className={`text-xs px-2 py-1 rounded-lg border ${POSITIONS[nurse.position]?.color}`}>
-                        {nurse.position}
-                      </span>
-                      <span className="font-medium">{nurse.name}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <div className="font-mono font-bold text-xl px-4 py-2 bg-white border-2 rounded-lg">
-                        {nurse.accessCode}
-                      </div>
-                      <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(nurse.accessCode);
-                          alert(`${nurse.name}さんのコードをコピーしました: ${nurse.accessCode}`);
-                        }}
-                        className="px-3 py-2 bg-teal-100 hover:bg-teal-200 text-teal-700 rounded-lg text-sm transition-colors"
-                      >
-                        コピー
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-          </div>
+          <StaffCodesModal ward={dbPrefix} wardName={departmentName} staff={activeNurses} onClose={() => setShowAccessCodes(false)} />
         )}
-
 
         {/* 希望未提出者モーダル */}
         {showUnsubmitted && (() => {
@@ -7091,12 +6570,11 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
               'No.': i + 1,
               '氏名': n.name,
               '役職': n.position,
-              'アクセスコード': generateFixedAccessCode(n.id, n.name),
               '状態': '未提出'
             }));
-            if (data1.length === 0) data1.push({ 'No.': 0, '氏名': '全員提出済み', '役職': '', 'アクセスコード': '', '状態': '' });
+            if (data1.length === 0) data1.push({ 'No.': 0, '氏名': '全員提出済み', '役職': '', '状態': '' });
             const ws1 = XLSX.utils.json_to_sheet(data1);
-            ws1['!cols'] = [{ wch: 5 }, { wch: 16 }, { wch: 8 }, { wch: 12 }, { wch: 8 }];
+            ws1['!cols'] = [{ wch: 5 }, { wch: 16 }, { wch: 8 }, { wch: 8 }];
             XLSX.utils.book_append_sheet(wb, ws1, '未提出者');
             // 提出済みシート
             const data2 = submitted.map((n, i) => {
@@ -7148,7 +6626,6 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                             <th className="px-3 py-1.5 text-left text-xs">No.</th>
                             <th className="px-3 py-1.5 text-left text-xs">氏名</th>
                             <th className="px-3 py-1.5 text-left text-xs">役職</th>
-                            <th className="px-3 py-1.5 text-left text-xs">コード</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -7159,7 +6636,6 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                               <td className="px-3 py-1.5 text-sm">
                                 <span className={`text-xs px-1.5 py-0.5 rounded ${POSITIONS[n.position]?.color}`}>{n.position}</span>
                               </td>
-                              <td className="px-3 py-1.5 text-sm font-mono text-gray-500">{generateFixedAccessCode(n.id, n.name)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -7254,9 +6730,7 @@ const HcuScheduleSystem = ({ department = 'HCU', onBack }: { department?: 'HCU' 
                     onClick={async () => {
                       if (!confirm(`⚠️ ${targetYear}年${targetMonth + 1}月の希望 ${totalRequests}件 を全職員分DBから完全に削除しますか？\n\nこの操作は取り消せません。削除後、職員に再入力を依頼してください。`)) return;
                       try {
-                        const { error } = await supabase.from(getTableName('requests')).delete()
-                          .eq('year', targetYear).eq('month', targetMonth);
-                        if (error) throw error;
+                        await clearMonthRequestsInDB(targetYear, targetMonth);
                         setRequests(prev => {
                           const updated = { ...prev };
                           delete updated[`${targetYear}-${targetMonth}`];

@@ -11,6 +11,8 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  // 氏名などが混じるデバッグ表示を、公開版から取り除く
+  esbuild: { pure: ['console.log'] },
   build: {
     outDir: 'dist',
     copyPublicDir: true,

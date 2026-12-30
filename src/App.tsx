@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import HcuScheduleSystem from './HcuScheduleSystem'
+import { AuthGate, NoticeBar } from './components/AuthGate'
 
 // 共愛会勤務表管理ポータル (admin-portal) URL
 // VITE_PORTAL_URL で上書き可能 (Vercel 環境変数で部署別ステージングなどに対応)
@@ -52,7 +53,15 @@ function App() {
     )
   }
 
-  return <HcuScheduleSystem department={department} onBack={goToPortal} />
+  const ward = department === 'ER' ? 'emergency' : 'hcu'
+  return (
+    <>
+      <AuthGate key={ward} ward={ward} wardName={department === 'ER' ? '救急外来' : 'HCU'} onBack={goToPortal}>
+        {(session) => <HcuScheduleSystem department={department} session={session} />}
+      </AuthGate>
+      <NoticeBar />
+    </>
+  )
 }
 
 export default App

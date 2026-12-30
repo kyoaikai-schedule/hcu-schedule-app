@@ -96,3 +96,13 @@ isLocked(nurseId, day) → boolean
 - `isLocked` は generateSchedule 内のローカル関数と、UI表示部のローカル変数で別々に存在する。混同しないこと。
 - generateSchedule 内で `exReqs` や `prevMonthConstraints` を直接条件チェックする箇所は `isLocked()` に統一済み。新たなセル書き換えロジックを追加する場合も必ず `isLocked()` を使うこと。
 - `hasReq` / `reqAt` は旧修正（126e060）の残骸。存在してはならない。
+
+## ログインと権限 (v4.0.0)
+
+- ログインは `src/components/AuthGate.tsx` が担当し、済むまで勤務表の画面は作られない。照合は Supabase の Edge Function `ward-auth` とDB関数だけで行う。画面側で番号やパスワードを比較しない。
+- 権限の最終判断はDBの行ごとのアクセス制御 (RLS)。画面で隠すだけの対策にしない。`anon` に権限を与えない。`USING (true)` を書かない。
+- `src/lib/{auth,db,notify,supabase}.ts` と `src/components/{AuthGate,StaffCodesModal}.tsx` は全部署で同じ内容。直すときは全部署に反映する。
+- 勤務表の月ごとの保存は `save_month_schedule` を使う。「消してから入れる」を画面側で行わない。
+- DBの操作は失敗したら必ず例外を投げ、`notifySaveError` で画面に出す。
+- 自動作成サーバーへ氏名を送らない。
+- データベースの定義とテストは hcu-schedule-app の `supabase/` にある。
